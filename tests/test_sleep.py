@@ -214,3 +214,23 @@ def test_new_expert_starts_from_the_shared_model_as_of_last_night():
     assert expert_b[0] is shared_last_night[0]               # extends last night's shared model
     Xt, yt = rows(1000)
     assert r2(yt, s.predict(Xt, "B")) > 0.99
+
+
+def test_wake_keeps_the_examples_it_was_given_not_the_callers_buffer():
+    # wake() keeps the day's examples for tonight's sleep(), so it must keep its
+    # own copy: a caller streaming batches through one reused buffer (wake,
+    # refill, wake again) used to have every buffered batch alias that buffer,
+    # and sleep() trained on whatever the buffer held last -- here, rows and
+    # context labels that were never woken at all.
+    s = Sleeper(RidgeHeads(1e-2), hold_out=0.0)
+    X = np.array([[0.0], [1.0], [2.0], [3.0]])
+    y = np.array([0.0, 1.0, 2.0, 3.0])
+    ctx = np.array(["a"] * 4, dtype=object)
+    s.wake(X, y, ctx)
+    X[:], y[:], ctx[:] = 100.0, 100.0, "b"     # refill the same buffer for the next batch
+    s.wake(X, y, ctx)
+    X[:], y[:], ctx[:] = -100.0, -100.0, "c"   # and again after waking, before sleep
+    s.sleep()
+    assert s.memory.rows("a") == 4 and s.memory.rows("b") == 4 and s.memory.rows("c") == 0
+    assert s.predict(np.array([[2.0]]))[0] == pytest.approx(2.0, abs=0.1)
+    assert s.predict(np.array([[100.0]]))[0] == pytest.approx(100.0, abs=1.0)

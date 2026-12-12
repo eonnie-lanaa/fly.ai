@@ -226,8 +226,11 @@ class Sleeper:
     # -- wake
     def wake(self, X, y, context="all") -> None:
         """Keep the day's examples for tonight. context: one label for all rows, or one per row."""
-        X, y = np.asarray(X, float), np.asarray(y, float)
-        ctx = np.asarray([context] * len(X) if np.ndim(context) == 0 else context, dtype=object)
+        # Copies, not views of the caller's arrays: the examples are kept until
+        # sleep(), and a caller streaming batches through one reused buffer
+        # (wake, refill, wake again) must not rewrite batches already woken.
+        X, y = np.array(X, float), np.array(y, float)
+        ctx = np.array([context] * len(X) if np.ndim(context) == 0 else context, dtype=object)
         self._buf.append((X, y, ctx))
 
     # -- use
