@@ -9,11 +9,13 @@ from the original MaleCNS release instead.
 from __future__ import annotations
 
 import hashlib
+import lzma
 import os
 import sys
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 DATA = Path(os.environ.get("FLY_DATA", Path.home() / "fly-data"))
@@ -51,7 +53,12 @@ def _readable_archive(path: Path) -> bool:
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
             return any(name.endswith(".npy") for name in names) and archive.testzip() is None
-    except (OSError, zipfile.BadZipFile):
+    except (OSError, EOFError, RuntimeError, NotImplementedError,
+            zipfile.BadZipFile, zlib.error, lzma.LZMAError):
+        # testzip() decompresses every entry, so corruption inside a deflate/LZMA
+        # stream surfaces as zlib/lzma errors (and encrypted or unsupported
+        # entries as RuntimeError/NotImplementedError), not just BadZipFile.
+        # All of them mean the same thing here: not a loadable local build.
         return False
 
 
@@ -66,9 +73,10 @@ def download(data: Path | str = DATA, url: str = RELEASE_URL, force: bool = Fals
     for name, expected in FILES.items():
         target = data / name
         if target.exists() and not force:
+            if _sha256(target) == expected:
+                continue
             if _readable_archive(target):
-                if _sha256(target) != expected:
-                    print(f"flybrain: {target} differs from the prebuilt release; keeping it (it may be a local build). Run `flybrain download --force` to replace it.", file=sys.stderr)
+                print(f"flybrain: {target} differs from the prebuilt release; keeping it (it may be a local build). Run `flybrain download --force` to replace it.", file=sys.stderr)
                 continue
             print(f"flybrain: {target} is not a readable archive (truncated or corrupt); replacing it.", file=sys.stderr)
         partial = None
@@ -103,7 +111,12 @@ def download(data: Path | str = DATA, url: str = RELEASE_URL, force: bool = Fals
 def ensure_data(data: Path | str | None = None) -> Path:
     """The data folder, downloading the prebuilt brain first if it isn't there yet."""
     data = DATA if data is None else Path(data)
-    if has_data(data) and all(_readable_archive(data / name) for name in FILES):
+    # A file matching the pinned sha256 is the release build and needs no
+    # archive check; only a differing file (a local build, or a corrupt copy)
+    # pays the testzip() pass that tells the two apart.
+    if has_data(data) and all(
+            _sha256(data / name) == expected or _readable_archive(data / name)
+            for name, expected in FILES.items()):
         return data
     print(f"flybrain: no usable brain files in {data}; downloading the prebuilt brain (~260 MB, once)", file=sys.stderr)
     try:
