@@ -8,6 +8,7 @@ instead of kept").
 """
 import hashlib
 import io
+import struct
 import zipfile
 
 from flybrain import data as data_mod
@@ -90,6 +91,41 @@ def test_download_replaces_a_corrupt_existing_file(tmp_path, monkeypatch, capsys
 
 def test_ensure_data_replaces_a_corrupt_existing_file(tmp_path, monkeypatch):
     good, source, target = _setup(tmp_path, monkeypatch, b"")
+    monkeypatch.setattr(data_mod, "RELEASE_URL", source.as_uri())
+
+    assert data_mod.ensure_data(target) == target
+    assert (target / "brain.npz").read_bytes() == good
+
+
+def _corrupt_deflated():
+    """A compressed .npz whose deflate stream itself is corrupt.
+
+    testzip() decompresses entries, so this raises zlib.error rather than
+    returning a bad-CRC name: setting the first block's BTYPE bits to the
+    reserved value 0b11 makes the stream undecodable from byte one.
+    """
+    import numpy as np
+
+    buf = io.BytesIO()
+    np.savez_compressed(buf, ids=np.arange(10000))
+    raw = bytearray(buf.getvalue())
+    name_len, extra_len = struct.unpack("<HH", raw[26:30])
+    first_payload = 30 + name_len + extra_len
+    raw[first_payload] = (raw[first_payload] & ~0b110) | 0b110
+    return bytes(raw)
+
+
+def test_download_replaces_a_corrupt_compressed_archive(tmp_path, monkeypatch, capsys):
+    good, source, target = _setup(tmp_path, monkeypatch, _corrupt_deflated())
+
+    data_mod.download(target, url=source.as_uri())
+
+    assert (target / "brain.npz").read_bytes() == good
+    assert "not a readable archive" in capsys.readouterr().err
+
+
+def test_ensure_data_replaces_a_corrupt_compressed_archive(tmp_path, monkeypatch):
+    good, source, target = _setup(tmp_path, monkeypatch, _corrupt_deflated())
     monkeypatch.setattr(data_mod, "RELEASE_URL", source.as_uri())
 
     assert data_mod.ensure_data(target) == target
