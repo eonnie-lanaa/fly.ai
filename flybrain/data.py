@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from pathlib import Path
 
 DATA = Path(os.environ.get("FLY_DATA", Path.home() / "fly-data"))
@@ -40,18 +41,36 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _readable_archive(path: Path) -> bool:
+    """True if `path` is an intact .npz archive (a zip of .npy entries whose CRCs check out).
+
+    This is what tells a locally built brain file (kept, with a warning) from a truncated or
+    corrupt copy (replaced): both differ from the pinned release sha256, but only the local
+    build can actually be loaded."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            return any(name.endswith(".npy") for name in names) and archive.testzip() is None
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
 def download(data: Path | str = DATA, url: str = RELEASE_URL, force: bool = False) -> Path:
     """Fetch the prebuilt brain files into `data`, checking their sha256.
     Files already there are kept unless force=True: a locally built file never
-    matches the pinned release sha256, so a mismatch only warns and is never auto-replaced."""
+    matches the pinned release sha256, so a mismatch only warns and is never auto-replaced.
+    The one exception is a file that is not a readable archive at all (truncated or corrupt):
+    it cannot be a local build, so it is replaced instead of kept forever."""
     data = Path(data)
     data.mkdir(parents=True, exist_ok=True)
     for name, expected in FILES.items():
         target = data / name
         if target.exists() and not force:
-            if _sha256(target) != expected:
-                print(f"flybrain: {target} differs from the prebuilt release; keeping it (it may be a local build). Run `flybrain download --force` to replace it.", file=sys.stderr)
-            continue
+            if _readable_archive(target):
+                if _sha256(target) != expected:
+                    print(f"flybrain: {target} differs from the prebuilt release; keeping it (it may be a local build). Run `flybrain download --force` to replace it.", file=sys.stderr)
+                continue
+            print(f"flybrain: {target} is not a readable archive (truncated or corrupt); replacing it.", file=sys.stderr)
         partial = None
         digest = hashlib.sha256()
         print(f"downloading {name}", file=sys.stderr)
@@ -84,11 +103,11 @@ def download(data: Path | str = DATA, url: str = RELEASE_URL, force: bool = Fals
 def ensure_data(data: Path | str | None = None) -> Path:
     """The data folder, downloading the prebuilt brain first if it isn't there yet."""
     data = DATA if data is None else Path(data)
-    if has_data(data):
+    if has_data(data) and all(_readable_archive(data / name) for name in FILES):
         return data
-    print(f"flybrain: no brain files in {data}; downloading the prebuilt brain (~260 MB, once)", file=sys.stderr)
+    print(f"flybrain: no usable brain files in {data}; downloading the prebuilt brain (~260 MB, once)", file=sys.stderr)
     try:
-        download(data)
+        download(data, url=RELEASE_URL)
     except RuntimeError as e:
         raise FileNotFoundError(
             f"no brain files in {data} and the download failed ({e}). Build them from the MaleCNS "
